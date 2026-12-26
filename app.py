@@ -187,7 +187,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v20"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v21"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -249,7 +249,10 @@ class App:
     def query(self):
         pid = self.entry.get().strip()
         if not pid:
-            messagebox.showinfo("提示", "先粘贴商品 ID"); return
+            messagebox.showinfo("提示", "先粘贴商品 ID 或编码"); return
+        if not pid.isdigit():
+            codes = [c for c in __import__("re").split(r"[\s,，;；]+", pid) if c]
+            self.run_async(lambda: self._query_codes(codes)); return
         self.apply_btn.config(state="disabled"); self.pending = None
         def job():
             prices = load_snapshot(self.log)
@@ -286,6 +289,82 @@ class App:
             else:
                 self.log("没有需要改的价格。")
         self.run_async(job)
+
+    def sync_pid(self, pid, prices):
+        prod = wx_post("/channels/ec/product/get", {"product_id": pid, "data_type": 1}).get("product")
+        if not prod: self.log(f"ID {pid} 查不到"); return
+        title = prod.get("title", "")
+        if "象象" in title or "达人" in title:
+            self.log(f"ID {pid} 标题带象象/达人，跳过"); return
+        changes = []
+        for sku in prod.get("skus") or []:
+            code = str(sku.get("sku_code") or "").strip()
+            info = prices.get(code)
+            if not isinstance(info, dict): continue
+            new_price, new_stock = self.target(info)
+            cur = sku.get("sale_price", 0) / 100
+            warn = self.guard(title, cur, new_price)
+            if warn:
+                self.log(f"⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，跳过"); continue
+            if abs(new_price - cur) >= 0.005 or (new_stock is not None and new_stock != sku.get("stock_num")):
+                changes.append((sku["sku_id"], code, cur, new_price, new_stock))
+        if not changes:
+            self.log(f"ID {pid} 已一致，无需改 {title[:18]}"); return
+        d = wx_post("/channels/ec/product/auditfree",
+                    {"product_id": pid, "skus": [{"sku_id": str(c[0]), "sale_price": int(round(c[3]*100))} for c in changes]})
+        if d.get("errcode") not in (0, None):
+            self.log(f"ID {pid} 改价失败 {d}"); return
+        for c in changes:
+            if c[4] is not None:
+                wx_post("/channels/ec/product/stock/update",
+                        {"product_id": pid, "sku_id": str(c[0]), "diff_type": 3, "num": c[4]})
+        self.log(f"已同步 ID {pid} 编码 {','.join(c[1] for c in changes)} {title[:18]}")
+
+    def _query_codes(self, codes):
+        prices = load_snapshot(self.log)
+        idx = self.load_index()
+        missing = [c for c in codes if c not in idx]
+        if missing:
+            self.log(f"编码索引缺 {len(missing)} 个，全店扫描建索引（只读）…")
+            ids, page = [], None
+            while True:
+                body = {"status": 5, "page_size": 30}
+                if page: body["next_key"] = page
+                d = wx_post("/channels/ec/product/list/get", body)
+                ids += [str(x) for x in d.get("product_ids", [])]
+                np = d.get("next_key")
+                if not np or np == page: break
+                page = np
+            for pid in dict.fromkeys(ids):
+                prod = wx_post("/channels/ec/product/get", {"product_id": pid, "data_type": 1}).get("product") or {}
+                for sku in prod.get("skus") or []:
+                    if sku.get("sku_code"): idx[str(sku["sku_code"]).strip()] = pid
+            self.save_index(idx)
+            self.log(f"索引建好，共 {len(idx)} 个编码")
+        pids = []
+        for c in codes:
+            if c in idx:
+                if idx[c] not in pids: pids.append(idx[c])
+            else:
+                self.log(f"⚠ 编码 {c} 销售中没找到，跳过")
+        for pid in pids:
+            self.sync_pid(pid, prices)
+        self.log("按编码同步完成。")
+
+    def query_series(self):
+        name = self.series_entry.get().strip()
+        if not name:
+            messagebox.showinfo("提示", "先填系列名称"); return
+        self.run_async(lambda: self._query_series(name))
+
+    def _query_series(self, name):
+        prices = load_snapshot(self.log)
+        codes = [c for c, v in prices.items() if isinstance(v, dict) and name in str(v.get("series") or "")]
+        if not codes:
+            self.log(f"⚠ 快照里没找到系列含「{name}」，先刷新快照再试"); return
+        self.log(f"系列「{name}」共 {len(codes)} 个编码，开始同步…")
+        self._query_codes(codes)
+
 
     def upgrade(self):
         def job():
@@ -389,6 +468,11 @@ class App:
                 self.log("改价没成功，把上面这行发我看。")
         self.run_async(job)
 
+import traceback
+try:
+    pass
+except Exception:
+    open(os.path.join(HERE,"error.log"),"w").write(traceback.format_exc())
 if __name__ == "__main__" and "--snapshot" in __import__("sys").argv:
     load_snapshot(print)
 elif __name__ == "__main__":
@@ -431,7 +515,7 @@ def serve_phone(app):
                 elif u.path == "/api/snapshot": threading.Thread(target=app.refresh, daemon=True).start()
                 elif u.path == "/api/series": threading.Thread(target=app._query_series, args=(q,), daemon=True).start()
                 elif u.path == "/api/query":
-                    if q.isdigit(): threading.Thread(target=app._query, args=(q,), daemon=True).start()
+                    if q.isdigit(): threading.Thread(target=lambda: app.sync_pid(q, load_snapshot(app.log)), daemon=True).start()
                     else: threading.Thread(target=app._query_codes, args=([c for c in q.split() if c],), daemon=True).start()
                 body = b"ok"; ct = "text/plain"
             self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(body)
