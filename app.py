@@ -179,7 +179,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v16"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -228,6 +228,13 @@ class App:
             finally:
                 self._refreshing = False
         self.run_async(job)
+
+    def load_index(self):
+        p = os.path.join(BASE, "code_index.json")
+        return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+
+    def save_index(self, idx):
+        json.dump(idx, open(os.path.join(BASE, "code_index.json"), "w", encoding="utf-8"))
 
     def query(self):
         pid = self.entry.get().strip()
