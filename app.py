@@ -187,7 +187,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v19"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v20"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -240,11 +240,11 @@ class App:
         self.run_async(job)
 
     def load_index(self):
-        p = os.path.join(BASE, "code_index.json")
+        p = os.path.join(HERE, "code_index.json")
         return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
 
     def save_index(self, idx):
-        json.dump(idx, open(os.path.join(BASE, "code_index.json"), "w", encoding="utf-8"))
+        json.dump(idx, open(os.path.join(HERE, "code_index.json"), "w", encoding="utf-8"))
 
     def query(self):
         pid = self.entry.get().strip()
@@ -393,7 +393,8 @@ if __name__ == "__main__" and "--snapshot" in __import__("sys").argv:
     load_snapshot(print)
 elif __name__ == "__main__":
     root = tk.Tk()
-    App(root)
+    _app = App(root)
+    threading.Thread(target=serve_phone, args=(_app,), daemon=True).start()
     root.mainloop()
 
 
@@ -426,8 +427,8 @@ def serve_phone(app):
             elif u.path == "/api/log":
                 body = "\n".join(App.LOGS[-40:]).encode(); ct = "text/plain; charset=utf-8"
             else:
-                if u.path == "/api/batch": threading.Thread(target=app._batch, daemon=True).start()
-                elif u.path == "/api/snapshot": threading.Thread(target=app._refresh_snapshot, daemon=True).start()
+                if u.path == "/api/batch": threading.Thread(target=app.batch, daemon=True).start()
+                elif u.path == "/api/snapshot": threading.Thread(target=app.refresh, daemon=True).start()
                 elif u.path == "/api/series": threading.Thread(target=app._query_series, args=(q,), daemon=True).start()
                 elif u.path == "/api/query":
                     if q.isdigit(): threading.Thread(target=app._query, args=(q,), daemon=True).start()
