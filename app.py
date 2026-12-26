@@ -54,6 +54,7 @@ def load_snapshot(log):
             code, price = f.get("商品编码"), f.get("日常售价")
             stock = next((f[k] for k in f if "库存" in k), None)
             hang = f.get("前台挂价")
+            series = f.get("系列名称")
             if isinstance(code, list):
                 code = "".join(x.get("text", "") for x in code if isinstance(x, dict))
             try: price = float(price)
@@ -63,7 +64,7 @@ def load_snapshot(log):
                 except (TypeError, ValueError): stock = None
                 try: hang = float(hang)
                 except (TypeError, ValueError): hang = None
-                prices[str(code).strip()] = {"price": price, "stock": stock, "hang": hang}
+                prices[str(code).strip()] = {"price": price, "stock": stock, "hang": hang, "series": series}
         if not d["data"].get("has_more"): break
         page = d["data"]["page_token"]
     with open(SNAP, "w", encoding="utf-8") as f:
@@ -148,6 +149,13 @@ class App:
         for src in ("日常售价", "前台挂价"):
             tk.Radiobutton(cfg, text=src, variable=self.price_source, value=src, bg="#101014", fg="#d6d6de",
                            selectcolor="#1d1d24", activebackground="#101014", font=("Microsoft YaHei", 11)).pack(side="left", padx=6)
+        srow = tk.Frame(root, bg="#101014"); srow.pack(pady=(12, 0))
+        tk.Label(srow, text="系列名称", bg="#101014", fg="#9a9aa5", font=("Microsoft YaHei", 11)).pack(side="left", padx=(0, 6))
+        self.series_entry = tk.Entry(srow, width=22, font=("Microsoft YaHei", 12), bg="#17171d", fg="#7dff9a",
+                                     relief="flat", bd=8, insertbackground="#7dff9a")
+        self.series_entry.pack(side="left")
+        tk.Button(srow, text="按系列同步", command=self.query_series, font=("Microsoft YaHei", 11, "bold"),
+                  bg="#1d2b1f", fg="#7dff9a", relief="flat", bd=0, padx=16, pady=7, cursor="hand2").pack(side="left", padx=8)
         btns = tk.Frame(root, bg="#101014"); btns.pack(pady=20)
         def btn(text, cmd, primary=False):
             c = tk.Canvas(btns, width=176, height=50, bg="#101014", highlightthickness=0, cursor="hand2")
@@ -179,7 +187,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v18"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
