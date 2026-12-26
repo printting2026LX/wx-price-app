@@ -165,7 +165,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v14"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v15"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -272,12 +272,14 @@ class App:
             prices = load_snapshot(self.log)
             ids, page = [], None
             while True:
-                body = {"status": 5, "page_size": 50}
+                body = {"status": 5, "page_size": 30}
                 if page: body["next_key"] = page
                 d = wx_post("/channels/ec/product/list/get", body)
                 ids += [str(x) for x in d.get("product_ids", [])]
-                page = d.get("next_key")
-                if not page: break
+                new_page = d.get("next_key")
+                if not new_page or new_page == page: break
+                page = new_page
+            ids = list(dict.fromkeys(ids))
             self.log(f"销售中 {len(ids)} 件，开始逐个同步...")
             done = skipped = failed = 0
             for i, pid in enumerate(ids, 1):
