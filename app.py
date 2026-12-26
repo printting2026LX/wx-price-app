@@ -53,6 +53,7 @@ def load_snapshot(log):
             f = rec["fields"]
             code, price = f.get("商品编码"), f.get("日常售价")
             stock = next((f[k] for k in f if "库存" in k), None)
+            hang = f.get("前台挂价")
             if isinstance(code, list):
                 code = "".join(x.get("text", "") for x in code if isinstance(x, dict))
             try: price = float(price)
@@ -60,7 +61,9 @@ def load_snapshot(log):
             if code and price > 0:
                 try: stock = int(float(stock))
                 except (TypeError, ValueError): stock = None
-                prices[str(code).strip()] = {"price": price, "stock": stock}
+                try: hang = float(hang)
+                except (TypeError, ValueError): hang = None
+                prices[str(code).strip()] = {"price": price, "stock": stock, "hang": hang}
         if not d["data"].get("has_more"): break
         page = d["data"]["page_token"]
     with open(SNAP, "w", encoding="utf-8") as f:
@@ -134,6 +137,17 @@ class App:
         self.entry.pack(fill="x")
         self.entry.focus()
         self.entry.bind("<Return>", lambda e: self.query())
+        cfg = tk.Frame(root, bg="#101014"); cfg.pack(pady=(14, 0))
+        def cfg_entry(label, default):
+            tk.Label(cfg, text=label, bg="#101014", fg="#9a9aa5", font=("Microsoft YaHei", 11)).pack(side="left", padx=(10, 4))
+            e = tk.Entry(cfg, width=6, font=("Consolas", 12), bg="#17171d", fg="#7dff9a", relief="flat", bd=6, insertbackground="#7dff9a")
+            e.insert(0, default); e.pack(side="left"); return e
+        self.cfg_stock_minus = cfg_entry("库存减", "2")
+        self.cfg_price_delta = cfg_entry("价格加减", "0")
+        self.price_source = tk.StringVar(value="日常售价")
+        for src in ("日常售价", "前台挂价"):
+            tk.Radiobutton(cfg, text=src, variable=self.price_source, value=src, bg="#101014", fg="#d6d6de",
+                           selectcolor="#1d1d24", activebackground="#101014", font=("Microsoft YaHei", 11)).pack(side="left", padx=6)
         btns = tk.Frame(root, bg="#101014"); btns.pack(pady=20)
         def btn(text, cmd, primary=False):
             c = tk.Canvas(btns, width=176, height=50, bg="#101014", highlightthickness=0, cursor="hand2")
@@ -165,10 +179,26 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v15"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v16"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
+
+    def target(self, info):
+        base = info.get("hang") if self.price_source.get() == "前台挂价" else info.get("price")
+        if base is None: base = info.get("price")
+        try: delta = float(self.cfg_price_delta.get() or 0)
+        except ValueError: delta = 0
+        try: minus = int(float(self.cfg_stock_minus.get() or 2))
+        except ValueError: minus = 2
+        price = round(base + delta, 2) if base is not None else None
+        stock = max(info["stock"] - minus, 0) if info.get("stock") is not None else None
+        return price, stock
+
+    def guard(self, title, cur, new):
+        if cur - new > 30: return f"降价 {cur-new:.0f} 元超 30，需人工核验"
+        if new < 20 and "筷子" not in title: return "价格低于 20，需人工核验"
+        return None
 
     def log(self, s):
         self.out.insert("end", s + "\n"); self.out.see("end")
@@ -220,12 +250,13 @@ class App:
                 code = str(sku.get("sku_code") or "").strip()
                 cur = sku.get("sale_price", 0) / 100
                 info = prices.get(code)
-                new = info["price"] if isinstance(info, dict) else info
+                new, new_stock = self.target(info) if isinstance(info, dict) else (info, None)
                 fstock = info.get("stock") if isinstance(info, dict) else None
                 cur_stock = sku.get("stock_num")
-                new_stock = max(fstock - 2, 0) if fstock is not None else None
                 if new is None:
                     self.log(f"  SKU {code}：现价 {cur}，飞书没这个编码，跳过")
+                elif self.guard(title, cur, new):
+                    self.log(f"  ⚠ SKU {code}：价 {cur} -> {new}，{self.guard(title, cur, new)}，跳过")
                 elif abs(new - cur) < 0.005 and (new_stock is None or new_stock == cur_stock):
                     self.log(f"  SKU {code}：价 {cur} / 库存 {cur_stock}，和飞书一致，不用改")
                 else:
@@ -293,9 +324,13 @@ class App:
                         code = str(sku.get("sku_code") or "").strip()
                         info = prices.get(code)
                         if not isinstance(info, dict): continue
-                        new_stock = max(info["stock"] - 2, 0) if info.get("stock") is not None else None
-                        if abs(info["price"] - sku.get("sale_price", 0) / 100) >= 0.005 or (new_stock is not None and new_stock != sku.get("stock_num")):
-                            changes.append((sku["sku_id"], code, sku.get("sale_price", 0) / 100, info["price"], new_stock))
+                        new_price, new_stock = self.target(info)
+                        cur = sku.get("sale_price", 0) / 100
+                        warn = self.guard(title, cur, new_price)
+                        if warn:
+                            self.log(f"[{i}/{len(ids)}] ⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，跳过"); continue
+                        if abs(new_price - cur) >= 0.005 or (new_stock is not None and new_stock != sku.get("stock_num")):
+                            changes.append((sku["sku_id"], code, cur, new_price, new_stock))
                     if not changes: skipped += 1; continue
                     d = wx_post("/channels/ec/product/auditfree",
                                 {"product_id": pid, "skus": [{"sku_id": str(c[0]), "sale_price": int(round(c[3] * 100))} for c in changes]})
@@ -306,7 +341,7 @@ class App:
                             wx_post("/channels/ec/product/stock/update",
                                     {"product_id": pid, "sku_id": str(c[0]), "diff_type": 3, "num": c[4]})
                     done += 1
-                    self.log(f"[{i}/{len(ids)}] 已同步 {title[:24]}")
+                    self.log(f"[{i}/{len(ids)}] 已同步 ID {pid} 编码 {','.join(c[1] for c in changes)} {title[:18]}")
                     time.sleep(0.3)
                 except Exception as e:
                     failed += 1; self.log(f"[{i}/{len(ids)}] 出错 {e}")
