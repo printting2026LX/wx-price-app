@@ -187,7 +187,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v18"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v19"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -208,7 +208,9 @@ class App:
         if new < 20 and "筷子" not in title: return "价格低于 20，需人工核验"
         return None
 
+    LOGS = []
     def log(self, s):
+        App.LOGS.append(s); App.LOGS = App.LOGS[-200:]
         self.out.insert("end", s + "\n"); self.out.see("end")
 
     def run_async(self, fn):
@@ -393,3 +395,48 @@ elif __name__ == "__main__":
     root = tk.Tk()
     App(root)
     root.mainloop()
+
+
+def serve_phone(app):
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import urlparse, parse_qs
+    PAGE = """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>
+    <title>李总NB</title><style>body{background:#101014;color:#eee;font-family:sans-serif;padding:20px}
+    input,button{font-size:18px;padding:12px;border-radius:12px;border:0;margin:6px 0;width:100%;box-sizing:border-box}
+    input{background:#1d1d24;color:#7dff9a}button{background:#1d2b1f;color:#7dff9a;font-weight:bold}
+    pre{white-space:pre-wrap;font-size:13px;color:#9a9aa5}</style>
+    <h2>李总NB · 手机版</h2>
+    <input id=q placeholder='商品ID 或 编码(多个空格隔开)'>
+    <button onclick="go('/api/query?q='+encodeURIComponent(q.value))">同步这个</button>
+    <input id=s placeholder='系列名称'>
+    <button onclick="go('/api/series?q='+encodeURIComponent(s.value))">按系列同步</button>
+    <button onclick="go('/api/batch')">全店同步</button>
+    <button onclick="go('/api/snapshot')">刷新飞书快照</button>
+    <pre id=log></pre><script>
+    async function go(u){await fetch(u);poll()}
+    async function poll(){log.textContent=await (await fetch('/api/log')).text()}
+    setInterval(poll,3000);poll()</script>"""
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            u = urlparse(self.path); q = parse_qs(u.query).get("q", [""])[0]
+            if u.path == "/":
+                body = PAGE.encode(); ct = "text/html; charset=utf-8"
+            elif u.path == "/api/log":
+                body = "\n".join(App.LOGS[-40:]).encode(); ct = "text/plain; charset=utf-8"
+            else:
+                if u.path == "/api/batch": threading.Thread(target=app._batch, daemon=True).start()
+                elif u.path == "/api/snapshot": threading.Thread(target=app._refresh_snapshot, daemon=True).start()
+                elif u.path == "/api/series": threading.Thread(target=app._query_series, args=(q,), daemon=True).start()
+                elif u.path == "/api/query":
+                    if q.isdigit(): threading.Thread(target=app._query, args=(q,), daemon=True).start()
+                    else: threading.Thread(target=app._query_codes, args=([c for c in q.split() if c],), daemon=True).start()
+                body = b"ok"; ct = "text/plain"
+            self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(body)
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        app.log(f"手机版已开：同一 WiFi 下手机浏览器打开 http://{ip}:8765，可添加到主屏幕")
+        HTTPServer(("0.0.0.0", 8765), H).serve_forever()
+    except Exception as e:
+        app.log(f"手机版启动失败：{e}")
