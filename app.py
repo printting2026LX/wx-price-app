@@ -149,13 +149,6 @@ class App:
         for src in ("日常售价", "前台挂价"):
             tk.Radiobutton(cfg, text=src, variable=self.price_source, value=src, bg="#101014", fg="#d6d6de",
                            selectcolor="#1d1d24", activebackground="#101014", font=("Microsoft YaHei", 11)).pack(side="left", padx=6)
-        srow = tk.Frame(root, bg="#101014"); srow.pack(pady=(12, 0))
-        tk.Label(srow, text="系列名称", bg="#101014", fg="#9a9aa5", font=("Microsoft YaHei", 11)).pack(side="left", padx=(0, 6))
-        self.series_entry = tk.Entry(srow, width=22, font=("Microsoft YaHei", 12), bg="#17171d", fg="#7dff9a",
-                                     relief="flat", bd=8, insertbackground="#7dff9a")
-        self.series_entry.pack(side="left")
-        tk.Button(srow, text="按系列同步", command=self.query_series, font=("Microsoft YaHei", 11, "bold"),
-                  bg="#1d2b1f", fg="#7dff9a", relief="flat", bd=0, padx=16, pady=7, cursor="hand2").pack(side="left", padx=8)
         btns = tk.Frame(root, bg="#101014"); btns.pack(pady=20)
         def btn(text, cmd, primary=False):
             c = tk.Canvas(btns, width=176, height=50, bg="#101014", highlightthickness=0, cursor="hand2")
@@ -187,7 +180,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v21"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.1"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -207,6 +200,47 @@ class App:
         if cur - new > 30: return f"降价 {cur-new:.0f} 元超 30，需人工核验"
         if new < 20 and "筷子" not in title: return "价格低于 20，需人工核验"
         return None
+
+    def ask_guard(self, title, pid, code, cur, new, warn):
+        """防呆不再直接跳过：弹窗让用户选 同意改这件 / 跳过 / 本次全部同意。"""
+        if getattr(self, "_guard_all_yes", False):
+            return True
+        result = {}
+        done = threading.Event()
+        def show():
+            win = tk.Toplevel(self.root)
+            win.title("人工核验")
+            win.configure(bg="#1a1a20")
+            win.attributes("-topmost", True)
+            win.resizable(False, False)
+            msg = (f"{warn}\n\n商品：{title[:40]}\nID {pid}  编码 {code}\n"
+                   f"现价 {cur}  ->  新价 {new}\n\n同意改这一件吗？")
+            tk.Label(win, text=msg, bg="#1a1a20", fg="#f0ead8",
+                     font=("Microsoft YaHei", 11), justify="left").pack(padx=24, pady=18)
+            row = tk.Frame(win, bg="#1a1a20"); row.pack(padx=24, pady=(0, 18))
+            def pick(v):
+                result["v"] = v
+                win.destroy()
+                done.set()
+            tk.Button(row, text="同意改这件", width=14,
+                      command=lambda: pick("yes")).pack(side="left", padx=6)
+            tk.Button(row, text="跳过这件", width=14,
+                      command=lambda: pick("no")).pack(side="left", padx=6)
+            tk.Button(row, text="本次全部同意", width=14,
+                      command=lambda: pick("all")).pack(side="left", padx=6)
+            win.protocol("WM_DELETE_WINDOW", lambda: pick("no"))
+            win.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() - win.winfo_width()) // 2
+            y = self.root.winfo_y() + (self.root.winfo_height() - win.winfo_height()) // 2
+            win.geometry(f"+{max(x,0)}+{max(y,0)}")
+            win.grab_set()
+        self.root.after(0, show)
+        done.wait()
+        if result.get("v") == "all":
+            self._guard_all_yes = True
+            self.log("已选「本次全部同意」，后面的防呆项不再弹窗。")
+            return True
+        return result.get("v") == "yes"
 
     LOGS = []
     def log(self, s):
@@ -276,7 +310,8 @@ class App:
                 if new is None:
                     self.log(f"  SKU {code}：现价 {cur}，飞书没这个编码，跳过")
                 elif self.guard(title, cur, new):
-                    self.log(f"  ⚠ SKU {code}：价 {cur} -> {new}，{self.guard(title, cur, new)}，跳过")
+                    self.log(f"  ⚠ SKU {code}：价 {cur} -> {new}，{self.guard(title, cur, new)}。已列入待改，点「确认改价」即同意，不同意就别点。")
+                    changes.append((sku["sku_id"], code, cur, new, new_stock))
                 elif abs(new - cur) < 0.005 and (new_stock is None or new_stock == cur_stock):
                     self.log(f"  SKU {code}：价 {cur} / 库存 {cur_stock}，和飞书一致，不用改")
                 else:
@@ -304,8 +339,8 @@ class App:
             new_price, new_stock = self.target(info)
             cur = sku.get("sale_price", 0) / 100
             warn = self.guard(title, cur, new_price)
-            if warn:
-                self.log(f"⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，跳过"); continue
+            if warn and not self.ask_guard(title, pid, code, cur, new_price, warn):
+                self.log(f"⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，你选了跳过"); continue
             if abs(new_price - cur) >= 0.005 or (new_stock is not None and new_stock != sku.get("stock_num")):
                 changes.append((sku["sku_id"], code, cur, new_price, new_stock))
         if not changes:
@@ -321,6 +356,7 @@ class App:
         self.log(f"已同步 ID {pid} 编码 {','.join(c[1] for c in changes)} {title[:18]}")
 
     def _query_codes(self, codes):
+        self._guard_all_yes = False
         prices = load_snapshot(self.log)
         idx = self.load_index()
         missing = [c for c in codes if c not in idx]
@@ -396,6 +432,7 @@ class App:
             return
         def job():
             import time
+            self._guard_all_yes = False
             prices = load_snapshot(self.log)
             ids, page = [], None
             while True:
@@ -423,8 +460,8 @@ class App:
                         new_price, new_stock = self.target(info)
                         cur = sku.get("sale_price", 0) / 100
                         warn = self.guard(title, cur, new_price)
-                        if warn:
-                            self.log(f"[{i}/{len(ids)}] ⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，跳过"); continue
+                        if warn and not self.ask_guard(title, pid, code, cur, new_price, warn):
+                            self.log(f"[{i}/{len(ids)}] ⚠ ID {pid} 编码 {code} 价 {cur}->{new_price} {warn}，你选了跳过"); continue
                         if abs(new_price - cur) >= 0.005 or (new_stock is not None and new_stock != sku.get("stock_num")):
                             changes.append((sku["sku_id"], code, cur, new_price, new_stock))
                     if not changes: skipped += 1; continue
@@ -478,50 +515,5 @@ if __name__ == "__main__" and "--snapshot" in __import__("sys").argv:
 elif __name__ == "__main__":
     root = tk.Tk()
     _app = App(root)
-    threading.Thread(target=serve_phone, args=(_app,), daemon=True).start()
     root.mainloop()
 
-
-def serve_phone(app):
-    import socket
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    from urllib.parse import urlparse, parse_qs
-    PAGE = """<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>
-    <title>李总NB</title><style>body{background:#101014;color:#eee;font-family:sans-serif;padding:20px}
-    input,button{font-size:18px;padding:12px;border-radius:12px;border:0;margin:6px 0;width:100%;box-sizing:border-box}
-    input{background:#1d1d24;color:#7dff9a}button{background:#1d2b1f;color:#7dff9a;font-weight:bold}
-    pre{white-space:pre-wrap;font-size:13px;color:#9a9aa5}</style>
-    <h2>李总NB · 手机版</h2>
-    <input id=q placeholder='商品ID 或 编码(多个空格隔开)'>
-    <button onclick="go('/api/query?q='+encodeURIComponent(q.value))">同步这个</button>
-    <input id=s placeholder='系列名称'>
-    <button onclick="go('/api/series?q='+encodeURIComponent(s.value))">按系列同步</button>
-    <button onclick="go('/api/batch')">全店同步</button>
-    <button onclick="go('/api/snapshot')">刷新飞书快照</button>
-    <pre id=log></pre><script>
-    async function go(u){await fetch(u);poll()}
-    async function poll(){log.textContent=await (await fetch('/api/log')).text()}
-    setInterval(poll,3000);poll()</script>"""
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a): pass
-        def do_GET(self):
-            u = urlparse(self.path); q = parse_qs(u.query).get("q", [""])[0]
-            if u.path == "/":
-                body = PAGE.encode(); ct = "text/html; charset=utf-8"
-            elif u.path == "/api/log":
-                body = "\n".join(App.LOGS[-40:]).encode(); ct = "text/plain; charset=utf-8"
-            else:
-                if u.path == "/api/batch": threading.Thread(target=app.batch, daemon=True).start()
-                elif u.path == "/api/snapshot": threading.Thread(target=app.refresh, daemon=True).start()
-                elif u.path == "/api/series": threading.Thread(target=app._query_series, args=(q,), daemon=True).start()
-                elif u.path == "/api/query":
-                    if q.isdigit(): threading.Thread(target=lambda: app.sync_pid(q, load_snapshot(app.log)), daemon=True).start()
-                    else: threading.Thread(target=app._query_codes, args=([c for c in q.split() if c],), daemon=True).start()
-                body = b"ok"; ct = "text/plain"
-            self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(body)
-    try:
-        ip = socket.gethostbyname(socket.gethostname())
-        app.log(f"手机版已开：同一 WiFi 下手机浏览器打开 http://{ip}:8765，可添加到主屏幕")
-        HTTPServer(("0.0.0.0", 8765), H).serve_forever()
-    except Exception as e:
-        app.log(f"手机版启动失败：{e}")
