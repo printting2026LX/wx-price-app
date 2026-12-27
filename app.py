@@ -73,19 +73,22 @@ def load_snapshot(log):
     return prices
 
 _wx_tok = None
-def wx_token():
+def wx_token(force=False):
     global _wx_tok
-    if _wx_tok: return _wx_tok
+    if _wx_tok and not force: return _wx_tok
     d = req("https://api.weixin.qq.com/cgi-bin/stable_token",
             {"grant_type": "client_credential", "appid": env("WXSHOP_APP_ID"),
-             "secret": env("WXSHOP_APP_SECRET"), "force_refresh": False})
+             "secret": env("WXSHOP_APP_SECRET"), "force_refresh": force})
     if not d.get("access_token"):
         raise RuntimeError(f"微信取 token 失败: {d}")
     _wx_tok = d["access_token"]
     return _wx_tok
 
 def wx_post(path, payload):
-    return req("https://api.weixin.qq.com" + path + "?access_token=" + urllib.parse.quote(wx_token()), payload)
+    d = req("https://api.weixin.qq.com" + path + "?access_token=" + urllib.parse.quote(wx_token()), payload)
+    if d.get("errcode") in (42001, 40001, 40014):  # token 过期/失效，强制刷新重试一次
+        d = req("https://api.weixin.qq.com" + path + "?access_token=" + urllib.parse.quote(wx_token(force=True)), payload)
+    return d
 
 class App:
     def __init__(self, root):
@@ -180,7 +183,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17.3"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.4"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -404,28 +407,46 @@ class App:
 
     def upgrade(self):
         def job():
-            import io, zipfile, subprocess, sys
+            import subprocess
+            sources = [
+                "https://cdn.statically.io/gh/printting2026LX/wx-price-app/main/update.json",
+                "https://ghproxy.net/https://raw.githubusercontent.com/printting2026LX/wx-price-app/main/update.json",
+                "https://cdn.jsdelivr.net/gh/printting2026LX/wx-price-app@main/update.json",
+                "https://raw.githack.com/printting2026LX/wx-price-app/main/update.json",
+            ]
             url_file = os.path.join(HERE, "update_url.txt")
-            manifest_url = "https://raw.githack.com/printting2026LX/wx-price-app/main/update.json"
             if os.path.exists(url_file):
                 custom = open(url_file, encoding="utf-8").read().strip()
-                if custom: manifest_url = custom
+                if custom and custom not in sources: sources.insert(0, custom)
             self.log("检查新版本...")
-            with urllib.request.urlopen(manifest_url, timeout=30) as r:
-                manifest = json.loads(r.read().decode())
-            self.log(f"最新版 v{manifest['version']}，下载中...")
-            base = manifest_url.rsplit("/", 1)[0] + "/"
-            for name in manifest["files"]:
-                if name in ("creds.dat", "price_snapshot.json", "update_url.txt"):
-                    continue
-                with urllib.request.urlopen(base + name, timeout=60) as r:
-                    data = r.read()
-                with open(os.path.join(HERE, name), "wb") as f:
-                    f.write(data)
-            self.log("升级完成，自动重启...")
-            subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                              "-File", os.path.join(HERE, "app.ps1")], cwd=HERE)
-            self.root.after(500, self.root.destroy)
+            last_err = None
+            for manifest_url in sources:
+                try:
+                    with urllib.request.urlopen(manifest_url, timeout=15) as r:
+                        manifest = json.loads(r.read().decode())
+                    base = manifest_url.rsplit("/", 1)[0] + "/"
+                    files = [n for n in manifest["files"]
+                             if n not in ("creds.dat", "price_snapshot.json", "update_url.txt")
+                             and not n.endswith(".bat")]
+                    self.log(f"最新版 v{manifest['version']}，下载中...")
+                    staged = {}
+                    for name in files:
+                        with urllib.request.urlopen(base + name, timeout=30) as r:
+                            staged[name] = r.read()
+                    if b"ask_guard" not in staged.get("app.py", b""):
+                        raise RuntimeError("下载到的版本不对，换下一个源")
+                    for name, data in staged.items():
+                        with open(os.path.join(HERE, name), "wb") as f:
+                            f.write(data)
+                    self.log("升级完成，自动重启...")
+                    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                      "-File", os.path.join(HERE, "app.ps1")], cwd=HERE)
+                    self.root.after(500, self.root.destroy)
+                    return
+                except Exception as e:
+                    last_err = e
+                    self.log(f"这个源不行（{e}），换下一个...")
+            self.log(f"升级失败，几个源都连不上：{last_err}")
         self.run_async(job)
 
     def batch(self):
