@@ -183,7 +183,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17.4"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.5"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -409,44 +409,42 @@ class App:
         def job():
             import subprocess
             sources = [
+                "https://cdn.jsdelivr.net/gh/printting2026LX/wx-price-app@main/update.json",
                 "https://cdn.statically.io/gh/printting2026LX/wx-price-app/main/update.json",
                 "https://ghproxy.net/https://raw.githubusercontent.com/printting2026LX/wx-price-app/main/update.json",
-                "https://cdn.jsdelivr.net/gh/printting2026LX/wx-price-app@main/update.json",
-                "https://raw.githack.com/printting2026LX/wx-price-app/main/update.json",
             ]
-            url_file = os.path.join(HERE, "update_url.txt")
-            if os.path.exists(url_file):
-                custom = open(url_file, encoding="utf-8").read().strip()
-                if custom and custom not in sources: sources.insert(0, custom)
             self.log("检查新版本...")
-            last_err = None
+            best = None
             for manifest_url in sources:
                 try:
-                    with urllib.request.urlopen(manifest_url, timeout=15) as r:
+                    with urllib.request.urlopen(manifest_url, timeout=10) as r:
                         manifest = json.loads(r.read().decode())
-                    base = manifest_url.rsplit("/", 1)[0] + "/"
-                    files = [n for n in manifest["files"]
-                             if n not in ("creds.dat", "price_snapshot.json", "update_url.txt")
-                             and not n.endswith(".bat")]
-                    self.log(f"最新版 v{manifest['version']}，下载中...")
-                    staged = {}
-                    for name in files:
-                        with urllib.request.urlopen(base + name, timeout=30) as r:
-                            staged[name] = r.read()
-                    if b"ask_guard" not in staged.get("app.py", b""):
-                        raise RuntimeError("下载到的版本不对，换下一个源")
-                    for name, data in staged.items():
-                        with open(os.path.join(HERE, name), "wb") as f:
-                            f.write(data)
-                    self.log("升级完成，自动重启...")
-                    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                                      "-File", os.path.join(HERE, "app.ps1")], cwd=HERE)
-                    self.root.after(500, self.root.destroy)
-                    return
+                    ver = tuple(int(x) for x in str(manifest["version"]).split("."))
+                    if best is None or ver > best[0]:
+                        best = (ver, manifest, manifest_url)
                 except Exception as e:
-                    last_err = e
-                    self.log(f"这个源不行（{e}），换下一个...")
-            self.log(f"升级失败，几个源都连不上：{last_err}")
+                    self.log(f"源连不上，跳过（{e}）")
+            if best is None:
+                self.log("升级失败：几个源都连不上，稍后再试。"); return
+            ver, manifest, manifest_url = best
+            base = manifest_url.rsplit("/", 1)[0] + "/"
+            files = [n for n in manifest["files"]
+                     if n not in ("creds.dat", "price_snapshot.json", "update_url.txt")
+                     and not n.endswith(".bat")]
+            self.log(f"最新版 v{manifest['version']}，下载中...")
+            staged = {}
+            for name in files:
+                with urllib.request.urlopen(base + name, timeout=30) as r:
+                    staged[name] = r.read()
+            if b"ask_guard" not in staged.get("app.py", b""):
+                self.log("下载到的版本不对，已取消升级，程序没动。"); return
+            for name, data in staged.items():
+                with open(os.path.join(HERE, name), "wb") as f:
+                    f.write(data)
+            self.log("升级完成，自动重启...")
+            subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                              "-File", os.path.join(HERE, "app.ps1")], cwd=HERE)
+            self.root.after(500, self.root.destroy)
         self.run_async(job)
 
     def batch(self):
