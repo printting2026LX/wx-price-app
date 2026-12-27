@@ -180,7 +180,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17.2"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.3"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -406,7 +406,7 @@ class App:
         def job():
             import io, zipfile, subprocess, sys
             url_file = os.path.join(HERE, "update_url.txt")
-            manifest_url = "https://cdn.jsdelivr.net/gh/printting2026LX/wx-price-app@main/update.json"
+            manifest_url = "https://raw.githack.com/printting2026LX/wx-price-app/main/update.json"
             if os.path.exists(url_file):
                 custom = open(url_file, encoding="utf-8").read().strip()
                 if custom: manifest_url = custom
