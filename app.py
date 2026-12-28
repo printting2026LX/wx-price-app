@@ -182,6 +182,7 @@ class App:
             return c
         btn("▸ 查价预览", self.query)
         btn("▸ 全店同步", self.batch)
+        btn("▸ 导出图库", self.export_images)
         self.apply_btn = btn("▸ 确认改价", self.apply, primary=True)
         self.apply_btn.config(state="disabled")
         self.out = scrolledtext.ScrolledText(root, font=("Microsoft YaHei", 11), bg="#141419",
@@ -190,7 +191,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17.6"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.7"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
@@ -452,6 +453,64 @@ class App:
             subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                               "-File", os.path.join(HERE, "app.ps1")], cwd=HERE)
             self.root.after(500, self.root.destroy)
+        self.run_async(job)
+
+    def export_images(self):
+        def job():
+            import zipfile, re
+            self.log("导出图库：拉飞书全部记录（有编码的）...")
+            tok = req("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                      {"app_id": env("FEISHU_APP_ID"), "app_secret": env("FEISHU_APP_SECRET")})
+            h = {"Authorization": "Bearer " + tok["tenant_access_token"]}
+            base, table = env("FEISHU_BASE_TOKEN"), env("FEISHU_TABLE_ID")
+            items, page = [], None
+            while True:
+                url = f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base}/tables/{table}/records?page_size=200"
+                if page: url += "&page_token=" + urllib.parse.quote(page)
+                d = req(url, headers=h)
+                items += d["data"]["items"]
+                if not d["data"].get("has_more"): break
+                page = d["data"]["page_token"]
+            out = os.path.join(os.path.expanduser("~"), "Desktop", "RISOKIN图库")
+            os.makedirs(out, exist_ok=True)
+            manifest, ok, skip = [], 0, 0
+            for rec in items:
+                f = rec["fields"]
+                code = f.get("商品编码")
+                if isinstance(code, list):
+                    code = "".join(x.get("text", "") for x in code if isinstance(x, dict))
+                code = str(code).strip() if code else ""
+                if not code: skip += 1; continue
+                series = str(f.get("系列名称") or "未分系列")
+                series = re.sub(r'[\\/:*?"<>|]', "_", series)
+                atts = []
+                for v in f.values():
+                    if isinstance(v, list):
+                        atts += [a for a in v if isinstance(a, dict) and a.get("file_token")]
+                if not atts: skip += 1; continue
+                folder = os.path.join(out, series); os.makedirs(folder, exist_ok=True)
+                for i, a in enumerate(atts):
+                    ext = os.path.splitext(a.get("name", ""))[1] or ".jpg"
+                    name = f"{code}{ext}" if i == 0 else f"{code}_{i+1}{ext}"
+                    path = os.path.join(folder, name)
+                    if not os.path.exists(path):
+                        r = urllib.request.Request(a["url"], headers=h)
+                        with urllib.request.urlopen(r, timeout=90) as resp, open(path, "wb") as fh:
+                            fh.write(resp.read())
+                    manifest.append({"code": code, "series": series, "price": f.get("日常售价"),
+                                     "hang": f.get("前台挂价"), "file": f"{series}/{name}"})
+                    ok += 1
+                if ok % 200 == 0: self.log(f"已下 {ok} 张...")
+            with open(os.path.join(out, "清单.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh, ensure_ascii=False, indent=1)
+            zpath = out + ".zip"
+            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+                for root, _, files in os.walk(out):
+                    for fn in files:
+                        p = os.path.join(root, fn)
+                        z.write(p, os.path.relpath(p, os.path.dirname(out)))
+            self.log(f"图库导出完成：{ok} 张图，跳过 {skip} 条没编码/没图的。")
+            self.log(f"压缩包在桌面：{zpath}，把这个 zip 发给玛奇玛就行。")
         self.run_async(job)
 
     def batch(self):
