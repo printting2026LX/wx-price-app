@@ -22,10 +22,17 @@ def env(n): return os.environ.get(n, "").strip()
 
 def req(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    r = urllib.request.Request(url, data=data, method="POST" if data else "GET",
-                               headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(r, timeout=60) as resp:
-        return json.loads(resp.read().decode())
+    last = None
+    for attempt in range(3):
+        r = urllib.request.Request(url, data=data, method="POST" if data else "GET",
+                                   headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(r, timeout=90) as resp:
+                return json.loads(resp.read().decode())
+        except Exception as e:
+            last = e
+            import time; time.sleep(2 * (attempt + 1))
+    raise last
 
 def load_snapshot(log):
     today = datetime.date.today().isoformat()
@@ -44,7 +51,7 @@ def load_snapshot(log):
     base, table = env("FEISHU_BASE_TOKEN"), env("FEISHU_TABLE_ID")
     prices, page = {}, None
     while True:
-        url = f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base}/tables/{table}/records?page_size=500"
+        url = f"https://open.feishu.cn/open-apis/bitable/v1/apps/{base}/tables/{table}/records?page_size=200"
         if page: url += "&page_token=" + urllib.parse.quote(page)
         d = req(url, headers=h)
         if d.get("code") != 0:
@@ -183,7 +190,7 @@ class App:
         self.out.pack(fill="both", expand=True, padx=32, pady=(0, 8))
         ver = tk.Label(root, text=" ", bg="#101014", fg="#9a9aa5", font=("Consolas", 10))
         ver.pack(anchor="e", padx=32, pady=(0, 12))
-        ver.bind("<Enter>", lambda e: ver.config(text="v17.5"))
+        ver.bind("<Enter>", lambda e: ver.config(text="v17.6"))
         ver.bind("<Leave>", lambda e: ver.config(text=" "))
         self.pending = None
         self.log("粘贴商品 ID，点「查价预览」。标题带象象/达人的自动跳过。")
